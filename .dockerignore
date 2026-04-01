@@ -1,0 +1,6 @@
+.git
+README.md
+*.log
+.DS_Store
+.vscode/
+idea/

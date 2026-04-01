@@ -1,0 +1,15 @@
+/vendor/
+/.env
+*.log
+api/sms_log.txt
+api/last_payload.json
+notepad
+test.php
+test_simple.php
+api/test.php
+api/test_firestore.php
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+secure/firebase_service_account.json
