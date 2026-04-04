@@ -12,4 +12,4 @@ api/test_firestore.php
 Thumbs.db
 .vscode/
 .idea/
-secure/firebase_service_account.json
+# secure/firebase_service_account.json

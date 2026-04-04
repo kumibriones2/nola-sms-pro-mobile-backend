@@ -54,7 +54,6 @@ function find_existing_conversation_id($ownerUid, $phone, $contactId = '', $loca
 {
     $cleanPhone = clean_phone_digits($phone);
 
-    // 1) Direct GHL thread id lookup first
     if ($contactId !== '' && $locationId !== '' && !is_local_contact($contactId)) {
         $threadId = $locationId . '_' . $contactId;
         $docRes = firestore_get_document('conversations/' . $threadId);
@@ -75,7 +74,6 @@ function find_existing_conversation_id($ownerUid, $phone, $contactId = '', $loca
         }
     }
 
-    // 2) Exact phone match
     $exactRes = firestore_query_collection('conversations', [
         ['field' => 'owner_uid', 'value' => $ownerUid],
         ['field' => 'number', 'value' => $phone],
@@ -98,7 +96,6 @@ function find_existing_conversation_id($ownerUid, $phone, $contactId = '', $loca
         }
     }
 
-    // 3) Fallback normalized phone match
     $fallbackRes = firestore_query_collection('conversations', [
         ['field' => 'owner_uid', 'value' => $ownerUid],
     ]);
@@ -164,14 +161,19 @@ try {
         ]);
     }
 
-    $number      = trim((string)($payload['number'] ?? ''));
-    $message     = trim((string)($payload['message'] ?? ''));
-    $locationId  = trim((string)($payload['locationId'] ?? ''));
-    $contactId   = trim((string)($payload['contactId'] ?? ''));
-    $contactName = trim((string)($payload['contactName'] ?? ''));
-    $ownerUid    = trim((string)($payload['ownerUid'] ?? ''));
-    $senderName  = trim((string)($payload['sendername'] ?? 'NOLACRM'));
-    $requestId   = trim((string)($payload['requestId'] ?? ''));
+    $number                = trim((string)($payload['number'] ?? ''));
+    $message               = trim((string)($payload['message'] ?? ''));
+    $locationId            = trim((string)($payload['locationId'] ?? ''));
+    $contactId             = trim((string)($payload['contactId'] ?? ''));
+    $contactName           = trim((string)($payload['contactName'] ?? ''));
+    $ownerUid              = trim((string)($payload['ownerUid'] ?? ''));
+    $senderName            = trim((string)($payload['sendername'] ?? 'NOLACRM'));
+    $requestId             = trim((string)($payload['requestId'] ?? ''));
+    $providedConversationId = trim((string)($payload['conversationId'] ?? ''));
+    $isBulk                = !empty($payload['isBulk']);
+    $bulkMembers           = isset($payload['bulkMembers']) && is_array($payload['bulkMembers'])
+        ? $payload['bulkMembers']
+        : [];
 
     if ($message === '') {
         json_response(400, [
@@ -198,11 +200,9 @@ try {
     }
 
     $phoneLocal = $validNumbers[0];
-    $cleanPhone = clean_phone_digits($phoneLocal);
     $numbersToUse = !empty($validNumbersIntl) ? $validNumbersIntl : $validNumbers;
     $sender = $senderName !== '' ? $senderName : 'NOLACRM';
 
-    // Optional dedupe by requestId
     if ($requestId !== '') {
         $existingMsgRes = firestore_query_collection('messages', [
             ['field' => 'owner_uid', 'value' => $ownerUid],
@@ -222,39 +222,45 @@ try {
         }
     }
 
-    // Reuse existing conversation first
-    $existingConversation = find_existing_conversation_id(
-        $ownerUid,
-        $phoneLocal,
-        $contactId,
-        $locationId
-    );
-
     $conversationId = null;
     $conversationSource = null;
 
-    if ($existingConversation && !empty($existingConversation['conversation_id'])) {
-        $conversationId = $existingConversation['conversation_id'];
-        $conversationSource = $existingConversation['source'] ?? 'existing';
+    if ($isBulk && $providedConversationId !== '') {
+        $conversationId = $providedConversationId;
+        $conversationSource = 'client_bulk_thread';
     } else {
-        if ($contactId !== '' && $locationId !== '' && !is_local_contact($contactId)) {
-            $conversationId = $locationId . '_' . $contactId;
-            $conversationSource = 'new_ghl_thread';
+        $existingConversation = find_existing_conversation_id(
+            $ownerUid,
+            $phoneLocal,
+            $contactId,
+            $locationId
+        );
+
+        if ($existingConversation && !empty($existingConversation['conversation_id'])) {
+            $conversationId = $existingConversation['conversation_id'];
+            $conversationSource = $existingConversation['source'] ?? 'existing';
         } else {
-            $conversationId = build_local_conversation_id($phoneLocal);
-            $conversationSource = 'new_local_thread';
+            if ($providedConversationId !== '') {
+                $conversationId = $providedConversationId;
+                $conversationSource = 'client_provided';
+            } elseif ($contactId !== '' && $locationId !== '' && !is_local_contact($contactId)) {
+                $conversationId = $locationId . '_' . $contactId;
+                $conversationSource = 'new_ghl_thread';
+            } else {
+                $conversationId = build_local_conversation_id($phoneLocal);
+                $conversationSource = 'new_local_thread';
+            }
         }
     }
 
     $now = now_ms();
     $messageDocId = build_message_doc_id();
 
-    // Upsert conversation first as Pending
     $conversationPayload = [
         'conversation_id' => $conversationId,
         'owner_uid' => $ownerUid,
-        'number' => $phoneLocal,
-        'name' => $contactName !== '' ? $contactName : $phoneLocal,
+        'number' => $isBulk ? '' : $phoneLocal,
+        'name' => $contactName !== '' ? $contactName : ($isBulk ? 'Bulk Message' : $phoneLocal),
         'contact_id' => $contactId,
         'location_id' => $locationId,
         'last_message' => $message,
@@ -262,18 +268,24 @@ try {
         'status' => 'Pending',
         'updated_at' => $now,
         'active' => true,
+        'is_bulk' => $isBulk,
+        'type' => $isBulk ? 'bulk' : 'single',
     ];
+
+    if ($isBulk) {
+        $conversationPayload['members'] = $bulkMembers;
+        $conversationPayload['numbers'] = $validNumbers;
+    }
 
     firestore_patch_document('conversations/' . $conversationId, $conversationPayload);
 
-    // Create pending outbound message first
     $messagePayload = [
         'owner_uid' => $ownerUid,
         'conversation_id' => $conversationId,
         'location_id' => $locationId,
         'contact_id' => $contactId,
-        'name' => $contactName !== '' ? $contactName : $phoneLocal,
-        'number' => $phoneLocal,
+        'name' => $contactName !== '' ? $contactName : ($isBulk ? 'Bulk Message' : $phoneLocal),
+        'number' => $isBulk ? '' : $phoneLocal,
         'message' => $message,
         'direction' => 'outbound',
         'status' => 'Pending',
@@ -282,7 +294,16 @@ try {
         'created_at_ms' => $now,
         'updated_at' => $now,
         'request_id' => $requestId,
+        'is_bulk' => $isBulk,
+        'type' => $isBulk ? 'bulk' : 'single',
     ];
+
+    if ($isBulk) {
+        $messagePayload['numbers'] = $validNumbers;
+        $messagePayload['member_names'] = array_values(array_map(function ($m) {
+            return (string)($m['name'] ?? '');
+        }, $bulkMembers));
+    }
 
     firestore_patch_document('messages/' . $messageDocId, $messagePayload);
 
@@ -292,7 +313,7 @@ try {
         "message" => $message,
     ];
 
-    if ($sender !== '' && strlen($sender) <= 11 && preg_match('/^[A-Za-z]+$/', $sender)) {
+    if ($sender !== '' && strlen($sender) <= 11 && preg_match('/^[A-Za-z0-9]+$/', $sender)) {
         $smsData['sendername'] = $sender;
     }
 
@@ -307,6 +328,7 @@ try {
         "conversationId" => $conversationId,
         "conversationSource" => $conversationSource,
         "requestId" => $requestId,
+        "isBulk" => $isBulk,
     ]);
 
     $ch = curl_init($SEMAPHORE_URL);
@@ -386,17 +408,17 @@ try {
         $statusTxt = $result['status'] ?? null;
     }
 
-    $finalStatus = 'Sent';
-    if (is_string($statusTxt) && $statusTxt !== '') {
-        $lower = strtolower($statusTxt);
-        if (strpos($lower, 'pending') !== false) {
-            $finalStatus = 'Pending';
-        } elseif (strpos($lower, 'fail') !== false) {
-            $finalStatus = 'Failed';
-        } else {
-            $finalStatus = 'Sent';
-        }
+$finalStatus = 'Sent';
+
+if (is_string($statusTxt) && $statusTxt !== '') {
+    $lower = strtolower($statusTxt);
+
+    if (strpos($lower, 'fail') !== false) {
+        $finalStatus = 'Failed';
+    } else {
+        $finalStatus = 'Sent'; 
     }
+}
 
     firestore_patch_document('messages/' . $messageDocId, [
         'status' => $finalStatus,
@@ -419,7 +441,7 @@ try {
         "ok" => true,
         "message" => "SMS sent successfully",
         "sender_used" => $sender,
-        "numbers" => [$phoneLocal],
+        "numbers" => $validNumbers,
         "message_id" => $providerMessageId,
         "status" => $statusTxt,
         "conversation_id" => $conversationId,

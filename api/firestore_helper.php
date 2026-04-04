@@ -91,16 +91,27 @@ function firestore_service_account_path()
 
 function firestore_load_service_account()
 {
-    $path = firestore_service_account_path();
+    $jsonFromEnv = getenv('FIREBASE_SERVICE_ACCOUNT_JSON');
+    $sa = null;
 
-    if (!file_exists($path)) {
-        throw new Exception("Service account not found: " . $path);
-    }
+    if ($jsonFromEnv !== false && trim($jsonFromEnv) !== '') {
+        $sa = json_decode($jsonFromEnv, true);
 
-    $sa = json_decode(file_get_contents($path), true);
+        if (!is_array($sa)) {
+            throw new Exception("Invalid FIREBASE_SERVICE_ACCOUNT_JSON");
+        }
+    } else {
+        $path = firestore_service_account_path();
 
-    if (!is_array($sa)) {
-        throw new Exception("Invalid service account JSON");
+        if (!file_exists($path)) {
+            throw new Exception("Service account not found: " . $path);
+        }
+
+        $sa = json_decode(file_get_contents($path), true);
+
+        if (!is_array($sa)) {
+            throw new Exception("Invalid service account JSON");
+        }
     }
 
     $clientEmail = $sa['client_email'] ?? '';
@@ -177,12 +188,12 @@ function firestore_get_access_token()
     curl_close($ch);
 
     if ($body === false) {
-        throw new Exception("Token request curl error: " . $err);
+        throw new Exception("Token request failed: " . $err);
     }
 
     $json = json_decode($body, true);
     if ($code < 200 || $code >= 300 || !is_array($json)) {
-        throw new Exception("Token request failed: HTTP " . $code . " " . substr($body, 0, 300));
+        throw new Exception("Token request failed");
     }
 
     $accessToken = $json['access_token'] ?? '';
@@ -375,7 +386,18 @@ function fs_doc_decode($doc)
 function firestore_get_document($docPath)
 {
     $url = firestore_doc_url($docPath);
-    return firestore_request('GET', $url);
+    $res = firestore_request('GET', $url);
+
+    if ($res['ok']) {
+        return [
+            "ok" => true,
+            "http_code" => $res['http_code'],
+            "document" => fs_doc_decode($res['data']),
+            "data" => $res['data'],
+        ];
+    }
+
+    return $res;
 }
 
 function firestore_set_document($docPath, $data, $merge = true)
@@ -390,7 +412,6 @@ function firestore_set_document($docPath, $data, $merge = true)
         if (!empty($params)) {
             $url .= '?' . implode('&', $params);
         }
-        return firestore_request('PATCH', $url, fs_fields_encode($data));
     }
 
     return firestore_request('PATCH', $url, fs_fields_encode($data));
