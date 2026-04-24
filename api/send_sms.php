@@ -1,4 +1,7 @@
 <?php
+
+require __DIR__ . '/../services/CreditManager.php';
+
 ini_set('display_errors', '1');
 error_reporting(E_ALL);
 
@@ -419,6 +422,74 @@ if (is_string($statusTxt) && $statusTxt !== '') {
         $finalStatus = 'Sent'; 
     }
 }
+
+/* ===========================================
+   CREDIT DEDUCTION AFTER SUCCESSFUL SEND
+=========================================== */
+
+if ($finalStatus === 'Sent') {
+    try {
+        $creditManager = new CreditManager();
+        $requiredCredits = CreditManager::calculateRequiredCredits($message, count($validNumbers));
+
+        $agency_id = '';
+        $agencyDoc = firestore_get_document('agency_subaccounts/' . $locationId);
+        if ($agencyDoc['ok'] && !empty($agencyDoc['document']['agency_id'])) {
+            $agency_id = $agencyDoc['document']['agency_id'];
+        }
+
+        $result = $creditManager->deduct_subaccount_only(
+            $locationId,
+            $agency_id,
+            $requiredCredits,
+            'sms_' . bin2hex(random_bytes(4)),
+            'SMS sent from mobile app',
+            null,
+            null,
+            'semaphore'
+        );
+
+        // CHECK THE RETURN VALUE!
+        if (!is_array($result) || empty($result['success'])) {
+            $errorMsg = $result['error'] ?? 'Unknown deduction error';
+            throw new Exception("Credit deduction failed: $errorMsg");
+        }
+
+        log_sms('CREDITS_DEDUCTED', [
+            'locationId' => $locationId,
+            'credits' => $requiredCredits,
+            'balance_after' => $result['balance_after'] ?? 'unknown'
+        ]);
+
+    } catch (Throwable $e) {
+        log_sms('CREDIT_DEDUCTION_ERROR', [
+            'error' => $e->getMessage(),
+            'trace' => $e->getTraceAsString()
+        ]);
+
+        // IMPORTANT: Do NOT mark message as Sent
+        $finalStatus = 'Failed';
+
+        // Update message document with failure reason
+        firestore_patch_document('messages/' . $messageDocId, [
+            'status' => 'Failed',
+            'error' => 'Credit deduction failed: ' . $e->getMessage(),
+            'updated_at' => now_ms(),
+        ]);
+
+        // Return error response to app
+        json_response(402, [
+            "ok" => false,
+            "message" => "Insufficient credits or deduction error: " . $e->getMessage(),
+            "conversation_id" => $conversationId,
+        ]);
+        exit;
+    }
+}
+
+/* ===========================================
+   END CREDIT DEDUCTION
+=========================================== */
 
     firestore_patch_document('messages/' . $messageDocId, [
         'status' => $finalStatus,
