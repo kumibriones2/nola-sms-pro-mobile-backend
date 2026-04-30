@@ -1,26 +1,38 @@
 <?php
-// oauth_start.php
+session_start();
+
+// Get the Firebase UID from the query parameter
 $uid = $_GET['uid'] ?? '';
-if ($uid === '') { die('Missing uid'); }
+if (empty($uid)) {
+    http_response_code(400);
+    die('Missing uid');
+}
 
-$clientId = 'YOUR_GHL_CLIENT_ID';
-$redirectUri = 'http://192.168.100.166/nola_backend/ghl/oauth_callback.php';
+// Store UID in session for later (or encode in state)
+$_SESSION['oauth_uid'] = $uid;
 
-$state = base64_encode(json_encode([
-  'uid' => $uid,
-  'ts' => time()
-]));
+// Your GHL app credentials – use environment variables!
+$clientId = getenv('GHL_CLIENT_ID') ?: 'YOUR_GHL_CLIENT_ID';
+$clientSecret = getenv('GHL_CLIENT_SECRET') ?: 'YOUR_GHL_CLIENT_SECRET';
 
-// scopes depend on your app; contacts usually needs contacts.readonly or contacts.read
-$scope = urlencode('contacts.readonly');
+// IMPORTANT: This must match EXACTLY what you set in GHL Marketplace > App > Redirect URI
+$redirectUri = 'https://nola-mobile-backend-116662437564.us-central1.run.app/ghl/oauth_callback.php';
+$scope = 'contacts.readonly contacts.write';
+$userType = 'Location'; // or 'Company' for agency level
 
-$authUrl =
-  "https://marketplace.gohighlevel.com/oauth/chooselocation" .
-  "?response_type=code" .
-  "&client_id=" . urlencode($clientId) .
-  "&redirect_uri=" . urlencode($redirectUri) .
-  "&scope=$scope" .
-  "&state=" . urlencode($state);
+// Generate state to prevent CSRF – encode the UID inside
+$stateData = json_encode(['uid' => $uid, 'time' => time()]);
+$state = base64_encode($stateData);
+$_SESSION['oauth_state'] = $state;
 
-header("Location: $authUrl");
+$authUrl = 'https://marketplace.leadconnectorhq.com/oauth/chooselocation?' . http_build_query([
+    'client_id' => $clientId,
+    'response_type' => 'code',
+    'redirect_uri' => $redirectUri,
+    'scope' => $scope,
+    'user_type' => $userType,
+    'state' => $state,
+]);
+
+header('Location: ' . $authUrl);
 exit;
